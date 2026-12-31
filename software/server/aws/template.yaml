@@ -1,0 +1,48 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: AAROH Hybrid Mode - Authorised Cloud Sync (API Gateway + Lambda + DynamoDB)
+
+Globals:
+  Function:
+    Timeout: 10
+    Runtime: python3.12
+
+Resources:
+  AarohConsultationsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: aaroh_consultations
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: consultationId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: consultationId
+          KeyType: HASH
+      SSESpecification:
+        SSEEnabled: true
+
+  AarohCloudSyncFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .
+      Handler: cloud_sync_lambda.handler
+      Environment:
+        Variables:
+          AAROH_TABLE_NAME: !Ref AarohConsultationsTable
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref AarohConsultationsTable
+      Events:
+        SyncApi:
+          Type: Api
+          Properties:
+            Path: /sync
+            Method: post
+            Auth:
+              ApiKeyRequired: true
+
+Outputs:
+  SyncEndpoint:
+    Description: Set this URL as AAROH_AWS_ENDPOINT on the local AAROH gateway server
+    Value: !Sub "https://${ServerlessRestApi}.execute-api.${AWS::Region}.amazonaws.com/Prod/sync"
