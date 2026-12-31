@@ -26,16 +26,12 @@
 
   /* ---------- Mode & Server URL Persistence (explicit user choice only) ---------- */
   function getStoredMode(){
-    try {
-      var m = localStorage.getItem(MODE_KEY);
-      if(m === MODES.HYBRID || m === MODES.WIFI_DEMO) return m;
-    } catch(e){}
+    try { localStorage.setItem(MODE_KEY, MODES.HYBRID); } catch(e){}
     return MODES.HYBRID;
   }
-  function setStoredMode(mode){
-    if(mode !== MODES.HYBRID && mode !== MODES.WIFI_DEMO) return getStoredMode();
-    try { localStorage.setItem(MODE_KEY, mode); } catch(e){}
-    return mode;
+  function setStoredMode(){
+    try { localStorage.setItem(MODE_KEY, MODES.HYBRID); } catch(e){}
+    return MODES.HYBRID;
   }
   function defaultServerUrl(){
     try {

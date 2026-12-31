@@ -1630,8 +1630,8 @@ function renderHeader(){
   h += '<p class="topbar-sub">'+screenSubtitle()+'</p>';
   h += '</div></div><div class="topbar-right">';
   h += '<div class="clock" id="clockDisplay">'+fmtClock()+'</div>';
-  var modeCls = (activeMode === "wifi_demo" && !modeServerStatus.reachable) ? "comm-offline" : "is-hybrid";
-  var modeLbl = activeMode === "wifi_demo" ? (modeServerStatus.reachable ? "Wi-Fi: Connected" : "Wi-Fi: Disconnected") : "Hybrid";
+  var modeCls = "is-hybrid";
+  var modeLbl = "AWS + LoRa";
   h += '<button class="mode-pill '+modeCls+'" data-action="nav" data-target="communication" title="Connection mode"><span class="mode-dot"></span><span>'+modeLbl+'</span></button>';
   h += '<span class="comm-pill '+lm.cls+'">'+renderLoraSignal(lm.signal, false)+'<span>'+lm.label+'</span></span>';
   h += '<button class="comm-pill '+cm.cls+'" data-action="nav" data-target="communication">'+renderLoraSignal(cm.signal, false)+'<span>'+cm.label+'</span></button>';
@@ -1952,22 +1952,14 @@ function renderCommunication(){
   var loraReady = isConnected() && state.loraState==="ready";
   var h = '';
   var pendingQueue = docProtoClient ? docProtoClient.getPending(activeMode).length : 0;
-  h += '<div class="card"><h2 class="section-title">'+icon("wifi")+'Connection mode</h2>'+
-    '<p class="text-soft">Choose Hybrid Mode (ESP32 + SX1278 LoRa + AWS sync) or Wi-Fi Demo Mode (local Wi-Fi server across two computers). Records are never mixed between modes.</p>'+
-    '<div class="mode-switch-grid">'+
-      '<button type="button" class="mode-card '+(activeMode==="hybrid"?'is-selected':'')+'" data-action="switch-mode" data-mode="hybrid"><strong>'+icon("link")+'Hybrid Mode</strong><small>ESP32 + LoRa local link with gateway and AWS cloud sync.</small></button>'+
-      '<button type="button" class="mode-card is-demo '+(activeMode==="wifi_demo"?'is-selected':'')+'" data-action="switch-mode" data-mode="wifi_demo"><strong>'+icon("wifi")+'Wi-Fi Demo Mode</strong><small>Connects directly to the local AAROH Wi-Fi server. No hardware or AWS required.</small></button>'+
-    '</div>'+
-    '<div class="server-url-row"><input type="text" class="input" id="docServerUrlInput" value="'+escapeHtml(modeServerUrl)+'" placeholder="http://192.168.1.10:8787" aria-label="Local AAROH server URL"/><button type="button" class="btn btn-secondary btn-sm" data-action="save-server-url">Save &amp; check</button></div>'+
+  h += '<div class="card"><h2 class="section-title">'+icon("link")+'AWS Cloud &amp; LoRa Receiver Backend</h2>'+
+    '<p class="text-soft">The Doctor Station connects to the <strong>AWS cloud backend</strong> fed by the 433 MHz LoRa relay receiver (<code>API Gateway / IoT Core → Lambda → DynamoDB + SNS</code>). ANM field devices stay 100% offline over LoRa.</p>'+
+    '<div class="server-url-row"><input type="text" class="input" id="docServerUrlInput" value="'+escapeHtml(modeServerUrl)+'" placeholder="http://localhost:8787" aria-label="Doctor AWS bridge server URL"/><button type="button" class="btn btn-secondary btn-sm" data-action="save-server-url">Save &amp; check</button></div>'+
     '<div class="server-status-pills">'+
-      '<span class="comm-pill '+(modeServerStatus.reachable?'comm-connected':'comm-offline')+'">'+renderLoraSignal(modeServerStatus.reachable?'connected':'disconnected', false)+'<span>'+(modeServerStatus.reachable?'Local server online':'Local server offline')+'</span></span>'+
+      '<span class="comm-pill '+(modeServerStatus.reachable?'comm-connected':'comm-offline')+'">'+renderLoraSignal(modeServerStatus.reachable?'connected':'disconnected', false)+'<span>'+(modeServerStatus.reachable?'Backend online':'Backend offline')+'</span></span>'+
       '<span class="status-chip info">Pending retries: '+pendingQueue+'</span>'+
-      (activeMode==="hybrid" ? '<span class="status-chip '+(modeServerStatus.awsConfigured?'success':'pending')+'">'+(modeServerStatus.awsConfigured?'AWS sync configured':'AWS sync not configured')+'</span>' : '')+
+      '<span class="status-chip '+(modeServerStatus.awsConfigured?'success':'pending')+'">'+(modeServerStatus.awsConfigured?'AWS sync configured':'AWS interface ready')+'</span>'+
     '</div>'+
-    (activeMode==="wifi_demo" ? '<div class="resp-actions" style="margin-top:14px;"><button class="btn btn-secondary btn-sm" data-action="demo-seed-server">'+icon("inbox")+' Load sample demo records</button><button class="btn btn-ghost btn-sm" data-action="demo-reset-server">'+icon("cross")+' Reset demo data</button></div>' : '')+
-    (modeServerStatus.reachable && modeServerStatus.lanAddresses && modeServerStatus.lanAddresses.length
-      ? '<p class="text-soft" style="margin-top:12px;font-size:12px;">Open ANM on another computer (same Wi-Fi): ' + modeServerStatus.lanAddresses.map(function(ip){ return '<code>http://'+escapeHtml(ip)+':8787/anm/</code>'; }).join(' · ') + '</p>'
-      : '')+
     '</div>';
   h += '<div class="card settings-hw-card"><div class="settings-wave-accent" aria-hidden="true"></div><h2 class="section-title">'+icon("link")+(activeMode==="wifi_demo"?'Local gateway link':'ESP32 connection')+'</h2>';
   if(activeMode==="wifi_demo"){

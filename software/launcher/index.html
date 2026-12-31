@@ -46,36 +46,29 @@ body{margin:0;font-family:'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',sa
     <div class="card">
       <span class="eyebrow">Field Health Worker</span>
       <h2>ANM Interface</h2>
-      <p>Register patients, capture vitals and symptoms, assess priority, and submit consultations in Hybrid (LoRa + AWS) or Wi-Fi Demo Mode.</p>
+      <p>100% offline rural interface. Register patients, capture vitals and symptoms, assess priority, and transmit over 433 MHz LoRa to the relay receiver.</p>
       <a class="btn" href="/anm/">Open ANM Interface →</a>
     </div>
     <div class="card">
       <span class="eyebrow">Primary Health Centre</span>
       <h2>Doctor Station</h2>
-      <p>Receive incoming consultations, review clinical data, transmit responses with acknowledgements, and track sync status independently.</p>
+      <p>Connected to the AWS cloud backend fed by the LoRa relay receiver. Review consultations, send clinical responses, and track delivery status.</p>
       <a class="btn" href="/doctor/">Open Doctor Station →</a>
     </div>
   </div>
   <div class="info">
-    <strong>Local server status:</strong>
+    <strong>Backend status:</strong>
     <div class="status-row" id="statusRow"><span class="pill"><span class="dot"></span>Checking server…</span></div>
-    <div id="lanInfo" style="margin-top:12px;"></div>
   </div>
 </div>
 <script>
 fetch("/api/health").then(function(r){ return r.json(); }).then(function(d){
   var sr = document.getElementById("statusRow");
   sr.innerHTML =
-    '<span class="pill ok"><span class="dot"></span>Server online</span>' +
-    '<span class="pill">Hybrid records: ' + d.counts.hybrid + '</span>' +
-    '<span class="pill">Wi-Fi Demo records: ' + d.counts.wifi_demo + '</span>' +
-    '<span class="pill">' + (d.awsConfigured ? 'AWS sync configured' : 'AWS sync not configured') + '</span>';
-  var li = document.getElementById("lanInfo");
-  if(d.lanAddresses && d.lanAddresses.length){
-    li.innerHTML = "<strong>Open on a second computer (same Wi-Fi):</strong><br>" + d.lanAddresses.map(function(ip){
-      return "ANM: <code>http://" + ip + ":" + d.port + "/anm/</code> &nbsp;|&nbsp; Doctor: <code>http://" + ip + ":" + d.port + "/doctor/</code>";
-    }).join("<br>");
-  }
+    '<span class="pill ok"><span class="dot"></span>Backend online</span>' +
+    '<span class="pill">Consultations: ' + d.counts.hybrid + '</span>' +
+    '<span class="pill">Pending cloud sync: ' + d.counts.pendingCloud + '</span>' +
+    '<span class="pill">' + (d.awsConfigured ? 'AWS sync configured' : 'AWS interface ready') + '</span>';
 }).catch(function(){
   document.getElementById("statusRow").innerHTML = '<span class="pill">Server unreachable</span>';
 });

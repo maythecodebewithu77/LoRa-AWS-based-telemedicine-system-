@@ -2205,9 +2205,7 @@ function switchModeConfirmed(newMode){
   applyModeBucket(newMode);
   state.modal = null;
   render();
-  showToast(newMode === "wifi_demo"
-    ? "Local Wi-Fi mode active. Records are stored separately."
-    : "Hybrid Mode active (ESP32 + LoRa + AWS sync).", "info");
+  showToast("Offline LoRa mode active (ESP32 / ESP8266 + SX1278).", "info");
 }
 
 function commEffective(){
@@ -2852,7 +2850,7 @@ function renderHeader(){
     html += '<button class="comm-pill '+vmTop.cls+'" data-action="nav" data-target="settings" title="Virtual LoRa indicator — driven by active Wi-Fi connection, not physical hardware">'+renderLoraSignal(vmTop.sig, false)+'<span>'+vmTop.lora+'</span></button>';
     html += '<button class="comm-pill '+vmTop.cls+'" data-action="nav" data-target="settings" title="Virtual ESP32 indicator — driven by active Wi-Fi connection, not physical hardware">'+renderLoraSignal(vmTop.sig, false)+'<span>'+vmTop.esp32+'</span></button>';
   } else {
-    html += '<button class="mode-pill is-hybrid" data-action="nav" data-target="settings" title="Connection mode"><span class="mode-dot"></span><span>Hybrid</span></button>';
+    html += '<button class="mode-pill is-hybrid" data-action="nav" data-target="settings" title="Offline LoRa mode"><span class="mode-dot"></span><span>LoRa Offline</span></button>';
     html += '<button class="comm-pill '+commClass()+'" data-action="nav" data-target="settings" aria-label="Communication status — open settings">'+renderLoraSignal(eff.status, false)+'<span>'+commLabel()+(eff.source==="demo" && eff.status!=="offline" ? ' · Demo' : '')+'</span></button>';
   }
   html += '<button class="icon-btn bell-btn" data-action="nav" data-target="messages" aria-label="Notifications">'+icon("bell");
@@ -3411,38 +3409,14 @@ function renderDoctorResponse(){
   return html;
 }
 function renderSettings(){
-  var pendingCloud = consultations.filter(function(c){ return c.syncStatus==="pending_cloud" || c.syncStatus==="sync_failed"; }).length;
   var pendingQueue = anmProtoClient ? anmProtoClient.getPending(activeMode).length : 0;
-  var html = '<div class="wizard-card"><h2 class="section-title">'+icon("radio-tower")+'Connection mode</h2>';
-  html += '<p class="text-soft">Choose how this ANM device communicates with the Doctor Station. Hybrid and Wi-Fi Demo records are stored separately and never mixed.</p>';
-  html += '<div class="mode-switch-grid">';
-  html += '<button type="button" class="mode-card '+(activeMode==="hybrid"?'is-selected':'')+'" data-action="request-mode-switch" data-mode="hybrid"><strong>'+icon("link")+'Hybrid Mode</strong><small>ESP32 + SX1278 LoRa local link, gateway bridge, and AWS cloud sync with offline pending queue.</small></button>';
-  html += '<button type="button" class="mode-card is-demo '+(activeMode==="wifi_demo"?'is-selected':'')+'" data-action="request-mode-switch" data-mode="wifi_demo"><strong>'+icon("wifi")+'Wi-Fi Demo Mode</strong><small>Connects ANM and Doctor Station over a local Wi-Fi server. No LoRa hardware or AWS required.</small></button>';
-  html += '</div>';
-  html += '<div class="server-url-row"><input type="text" class="input" id="aarohServerUrlInput" value="'+escapeHtml(modeServerUrl)+'" placeholder="http://192.168.1.10:8787" aria-label="Local AAROH server URL"/><button type="button" class="btn btn-secondary btn-sm" data-action="save-server-url">Save &amp; check</button></div>';
+  var html = '<div class="wizard-card"><h2 class="section-title">'+icon("radio-tower")+'Offline LoRa communication</h2>';
+  html += '<p class="text-soft">This ANM field device operates <strong>100% offline over 433 MHz LoRa</strong> (ESP32 / ESP8266 + SX1278). Consultations transmit directly to the LoRa relay receiver — zero internet and zero AWS interface on the ANM device.</p>';
   html += '<div class="server-status-pills">';
-  html += '<span class="comm-pill '+(modeServerStatus.reachable?'comm-connected':'comm-offline')+'">'+renderLoraSignal(modeServerStatus.reachable?'connected':'disconnected', false)+'<span>'+(modeServerStatus.reachable?'Local server online':'Local server offline')+'</span></span>';
-  html += '<span class="status-chip info">Pending retries: '+pendingQueue+'</span>';
-  if(activeMode==="hybrid"){
-    html += '<span class="status-chip '+(modeServerStatus.awsConfigured?'success':'pending')+'">'+(modeServerStatus.awsConfigured?'AWS sync configured':'AWS sync not configured')+'</span>';
-    html += '<span class="status-chip info">Pending cloud: '+pendingCloud+'</span>';
-  }
+  html += '<span class="comm-pill comm-connected">'+renderLoraSignal('connected', false)+'<span>Offline LoRa Only</span></span>';
+  html += '<span class="status-chip info">433 MHz · SF10 · BW 125 kHz · SW 0x42</span>';
+  html += '<span class="status-chip info">Pending local queue: '+pendingQueue+'</span>';
   html += '</div>';
-  html += '<div class="wizard-actions" style="justify-content:flex-start;margin-top:14px;">';
-  if(activeMode==="wifi_demo"){
-    html += '<button type="button" class="btn btn-secondary btn-sm" data-action="demo-seed-server">'+icon("plus")+' Load sample demo records</button>';
-    html += '<button type="button" class="btn btn-ghost btn-sm" data-action="demo-reset-server">'+icon("cross")+' Reset demo data</button>';
-  } else {
-    html += '<button type="button" class="btn btn-secondary btn-sm" data-action="trigger-cloud-sync">'+icon("refresh")+' Sync pending to AWS</button>';
-  }
-  html += '</div>';
-  if(modeServerStatus.reachable && modeServerStatus.lanAddresses && modeServerStatus.lanAddresses.length){
-    html += '<p class="text-soft" style="margin-top:12px;font-size:12px;">Second computer URLs (same Wi-Fi): '
-      + modeServerStatus.lanAddresses.map(function(ip){
-          return '<code>http://'+escapeHtml(ip)+':8787/doctor/</code>';
-        }).join(' · ')
-      + '</p>';
-  }
   html += '</div>';
 
   html += '<div class="wizard-card"><h2 class="section-title">'+icon("user")+'Health worker profile</h2><div class="review-grid cols-4">';

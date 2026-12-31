@@ -381,24 +381,8 @@ try {
           continue
         }
 
-        if ($path -eq "/api/demo/seed") {
-          $ds = Load-Store "wifi_demo"
-          $added = 0
-          foreach ($sr in (Get-DemoSeedRecords)) {
-            if (-not (Find-Record $ds $sr.consultationId)) {
-              $ds.consultations = @($ds.consultations) + @($sr)
-              $ds.processedMessageIds = @($ds.processedMessageIds) + @($sr.messageId)
-              $added++
-            }
-          }
-          Save-Store "wifi_demo" $ds
-          Send-Json $res 200 @{ ok = $true; mode = "wifi_demo"; added = $added; total = $ds.consultations.Count }
-          continue
-        }
-
-        if ($path -eq "/api/demo/reset") {
-          Save-Store "wifi_demo" @{ mode = "wifi_demo"; consultations = @(); processedMessageIds = @() }
-          Send-Json $res 200 @{ ok = $true; mode = "wifi_demo"; cleared = $true }
+        if ($path -eq "/api/demo/seed" -or $path -eq "/api/demo/reset") {
+          Send-Json $res 410 @{ ok = $false; error = "Wi-Fi Demo Mode has been removed." }
           continue
         }
 

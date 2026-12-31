@@ -564,27 +564,9 @@ class AarohHandler(BaseHTTPRequestHandler):
             self.send_json(200, {"ok": failed == 0, "awsConfigured": True, "synced": synced, "failed": failed})
             return
 
-        # 6. Wi-Fi Demo Seed / Reset (strictly isolated from Hybrid!)
-        if path == "/api/demo/seed":
-            with LOCK:
-                store = load_store("wifi_demo")
-                added = 0
-                for rec in sample_demo_records():
-                    if not find_record(store, rec["consultationId"]):
-                        store["consultations"].append(rec)
-                        store["processedMessageIds"].append(rec["messageId"])
-                        added += 1
-                save_store("wifi_demo", store)
-            if added > 0:
-                broadcast_event("wifi_demo", "consultation", {"added": added})
-            self.send_json(200, {"ok": True, "mode": "wifi_demo", "added": added, "total": len(store["consultations"])})
-            return
-
-        if path == "/api/demo/reset":
-            with LOCK:
-                save_store("wifi_demo", {"mode": "wifi_demo", "consultations": [], "processedMessageIds": []})
-            broadcast_event("wifi_demo", "demo_reset", {"cleared": True})
-            self.send_json(200, {"ok": True, "mode": "wifi_demo", "cleared": True})
+        # 6. Wi-Fi Demo endpoints removed (LoRa + AWS architecture only)
+        if path in ("/api/demo/seed", "/api/demo/reset"):
+            self.send_json(410, {"ok": False, "error": "Wi-Fi Demo Mode has been removed."})
             return
 
         self.send_json(404, {"ok": False, "error": "Unknown API endpoint"})
