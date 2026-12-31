@@ -1,0 +1,433 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  AAROH Two-Way Relay <-> Doctor AWS Backend (CloudFormation, ap-south-1)
+  DynamoDB (Consultations + Alerts), SNS Emergency Alerts, least-privilege IoT Core
+  policy & rule, 2 Python 3.12 Lambdas, and API Gateway REST API + API Key.
+  ANM stays 100% offline over LoRa (zero AWS on ANM).
+
+Parameters:
+  CodeBucket:
+    Type: String
+    Description: S3 bucket holding uplink_ingest.zip and downlink_dispatch.zip
+  AlertEmail:
+    Type: String
+    Default: ""
+    Description: Optional email for emergency SNS alerts (leave empty to skip)
+  AlertOnPriority:
+    Type: String
+    AllowedValues: ["false", "true"]
+    Default: "false"
+    Description: Alert on emergency only (false) or emergency + priority (true)
+  AllowedOrigin:
+    Type: String
+    Default: ""
+    Description: Optional browser origin for direct frontend access (leave empty for bridge-only)
+
+Conditions:
+  HasAlertEmail: !Not [!Equals [!Ref AlertEmail, ""]]
+
+Resources:
+  # 1. DynamoDB Tables (Encrypted at Rest, On-Demand)
+  AarohConsultationsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: aaroh_consultations
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: consultationId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: consultationId
+          KeyType: HASH
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+
+  AarohAlertsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: aaroh_alerts
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: alertId
+          AttributeType: S
+        - AttributeName: createdAt
+          AttributeType: S
+      KeySchema:
+        - AttributeName: alertId
+          KeyType: HASH
+        - AttributeName: createdAt
+          KeyType: RANGE
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
+      SSESpecification:
+        SSEEnabled: true
+
+  # 2. Amazon SNS Topic for Emergency Alerts
+  AarohAlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: aaroh-emergency-alerts
+
+  AarohAlertEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasAlertEmail
+    Properties:
+      TopicArn: !Ref AarohAlertTopic
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+
+  # 3. Least-Privilege AWS IoT Core Policy (scoped to ThingName)
+  AarohGatewayThingPolicy:
+    Type: AWS::IoT::Policy
+    Properties:
+      PolicyName: AarohGatewayTwoWayPolicy
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: iot:Connect
+            Resource: !Sub "arn:aws:iot:${AWS::Region}:${AWS::AccountId}:client/${!iot:Connection.Thing.ThingName}"
+          - Effect: Allow
+            Action: iot:Publish
+            Resource: !Sub "arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topic/aaroh/v1/gateways/${!iot:Connection.Thing.ThingName}/uplink"
+          - Effect: Allow
+            Action: iot:Subscribe
+            Resource:
+              - !Sub "arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topicfilter/aaroh/v1/gateways/${!iot:Connection.Thing.ThingName}/downlink"
+              - !Sub "arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topicfilter/aaroh/v1/gateways/${!iot:Connection.Thing.ThingName}/ack"
+          - Effect: Allow
+            Action: iot:Receive
+            Resource:
+              - !Sub "arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topic/aaroh/v1/gateways/${!iot:Connection.Thing.ThingName}/downlink"
+              - !Sub "arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topic/aaroh/v1/gateways/${!iot:Connection.Thing.ThingName}/ack"
+
+  # 4. Least-Privilege IAM Execution Roles
+  AarohUplinkRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: AarohUplinkPermissions
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem]
+                Resource:
+                  - !GetAtt AarohConsultationsTable.Arn
+                  - !GetAtt AarohAlertsTable.Arn
+              - Effect: Allow
+                Action: sns:Publish
+                Resource: !Ref AarohAlertTopic
+              - Effect: Allow
+                Action: iot:Publish
+                Resource:
+                  - !Sub "arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topic/aaroh/v1/gateways/*/ack"
+                  - !Sub "arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topic/aaroh/v1/doctors/inbox"
+
+  AarohDownlinkRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: AarohDownlinkPermissions
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:Scan]
+                Resource: !GetAtt AarohConsultationsTable.Arn
+              - Effect: Allow
+                Action: dynamodb:Scan
+                Resource: !GetAtt AarohAlertsTable.Arn
+              - Effect: Allow
+                Action: iot:Publish
+                Resource: !Sub "arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topic/aaroh/v1/gateways/*/downlink"
+
+  # 5. Lambda 1: Uplink Ingestion (IoT Rule -> DynamoDB + Alerts + ACK)
+  AarohUplinkIngestFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: aaroh-uplink-ingest
+      Runtime: python3.12
+      Handler: uplink_ingest.handler
+      Timeout: 15
+      MemorySize: 256
+      Role: !GetAtt AarohUplinkRole.Arn
+      Code:
+        S3Bucket: !Ref CodeBucket
+        S3Key: uplink_ingest.zip
+      Environment:
+        Variables:
+          AAROH_TABLE_NAME: !Ref AarohConsultationsTable
+          AAROH_ALERTS_TABLE_NAME: !Ref AarohAlertsTable
+          AAROH_ALERT_TOPIC_ARN: !Ref AarohAlertTopic
+          ALERT_ON_PRIORITY: !Ref AlertOnPriority
+          IOT_TOPIC_PREFIX: aaroh/v1
+
+  AarohUplinkIoTRule:
+    Type: AWS::IoT::TopicRule
+    Properties:
+      RuleName: aaroh_gateway_uplink_rule
+      TopicRulePayload:
+        AwsIotSqlVersion: "2016-03-23"
+        Sql: "SELECT *, topic(4) AS gatewayId FROM 'aaroh/v1/gateways/+/uplink'"
+        RuleDisabled: false
+        Actions:
+          - Lambda:
+              FunctionArn: !GetAtt AarohUplinkIngestFunction.Arn
+
+  AllowIoTRuleInvokeUplink:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref AarohUplinkIngestFunction
+      Action: lambda:InvokeFunction
+      Principal: iot.amazonaws.com
+      SourceArn: !GetAtt AarohUplinkIoTRule.Arn
+
+  # 6. Lambda 2: Doctor Two-Way API & Downlink Dispatcher
+  AarohDownlinkApiFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: aaroh-downlink-api
+      Runtime: python3.12
+      Handler: downlink_dispatch.handler
+      Timeout: 15
+      MemorySize: 256
+      Role: !GetAtt AarohDownlinkRole.Arn
+      Code:
+        S3Bucket: !Ref CodeBucket
+        S3Key: downlink_dispatch.zip
+      Environment:
+        Variables:
+          AAROH_TABLE_NAME: !Ref AarohConsultationsTable
+          AAROH_ALERTS_TABLE_NAME: !Ref AarohAlertsTable
+          IOT_TOPIC_PREFIX: aaroh/v1
+          ALLOWED_ORIGIN: !Ref AllowedOrigin
+
+  # 7. API Gateway REST API (6 routes, API Key protected)
+  AarohRestApi:
+    Type: AWS::ApiGateway::RestApi
+    Properties:
+      Name: aaroh-twoway-api
+
+  ConsultationsResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref AarohRestApi
+      ParentId: !GetAtt AarohRestApi.RootResourceId
+      PathPart: consultations
+
+  ConsultationIdResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref AarohRestApi
+      ParentId: !Ref ConsultationsResource
+      PathPart: "{id}"
+
+  ConsultationResponseResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref AarohRestApi
+      ParentId: !Ref ConsultationIdResource
+      PathPart: response
+
+  ConsultationStatusResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref AarohRestApi
+      ParentId: !Ref ConsultationIdResource
+      PathPart: status
+
+  AlertsResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref AarohRestApi
+      ParentId: !GetAtt AarohRestApi.RootResourceId
+      PathPart: alerts
+
+  GatewaysResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref AarohRestApi
+      ParentId: !GetAtt AarohRestApi.RootResourceId
+      PathPart: gateways
+
+  GatewayIdResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref AarohRestApi
+      ParentId: !Ref GatewaysResource
+      PathPart: "{gatewayId}"
+
+  GatewayPendingResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref AarohRestApi
+      ParentId: !Ref GatewayIdResource
+      PathPart: pending
+
+  GetConsultationsMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref AarohRestApi
+      ResourceId: !Ref ConsultationsResource
+      HttpMethod: GET
+      AuthorizationType: NONE
+      ApiKeyRequired: true
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${AarohDownlinkApiFunction.Arn}/invocations"
+
+  GetConsultationByIdMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref AarohRestApi
+      ResourceId: !Ref ConsultationIdResource
+      HttpMethod: GET
+      AuthorizationType: NONE
+      ApiKeyRequired: true
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${AarohDownlinkApiFunction.Arn}/invocations"
+
+  PostResponseMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref AarohRestApi
+      ResourceId: !Ref ConsultationResponseResource
+      HttpMethod: POST
+      AuthorizationType: NONE
+      ApiKeyRequired: true
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${AarohDownlinkApiFunction.Arn}/invocations"
+
+  PostStatusMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref AarohRestApi
+      ResourceId: !Ref ConsultationStatusResource
+      HttpMethod: POST
+      AuthorizationType: NONE
+      ApiKeyRequired: true
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${AarohDownlinkApiFunction.Arn}/invocations"
+
+  GetAlertsMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref AarohRestApi
+      ResourceId: !Ref AlertsResource
+      HttpMethod: GET
+      AuthorizationType: NONE
+      ApiKeyRequired: true
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${AarohDownlinkApiFunction.Arn}/invocations"
+
+  GetPendingMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref AarohRestApi
+      ResourceId: !Ref GatewayPendingResource
+      HttpMethod: GET
+      AuthorizationType: NONE
+      ApiKeyRequired: true
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${AarohDownlinkApiFunction.Arn}/invocations"
+
+  AllowApiGwInvokeDownlink:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref AarohDownlinkApiFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${AarohRestApi}/*/*"
+
+  AarohApiDeployment:
+    Type: AWS::ApiGateway::Deployment
+    DependsOn:
+      - GetConsultationsMethod
+      - GetConsultationByIdMethod
+      - PostResponseMethod
+      - PostStatusMethod
+      - GetAlertsMethod
+      - GetPendingMethod
+    Properties:
+      RestApiId: !Ref AarohRestApi
+
+  AarohApiStage:
+    Type: AWS::ApiGateway::Stage
+    Properties:
+      RestApiId: !Ref AarohRestApi
+      DeploymentId: !Ref AarohApiDeployment
+      StageName: Prod
+
+  AarohApiKey:
+    Type: AWS::ApiGateway::ApiKey
+    Properties:
+      Name: aaroh-doctor-bridge-key
+      Enabled: true
+
+  AarohUsagePlan:
+    Type: AWS::ApiGateway::UsagePlan
+    DependsOn: AarohApiStage
+    Properties:
+      UsagePlanName: aaroh-doctor-bridge-plan
+      ApiStages:
+        - ApiId: !Ref AarohRestApi
+          Stage: !Ref AarohApiStage
+      Throttle:
+        RateLimit: 10
+        BurstLimit: 20
+
+  AarohUsagePlanKey:
+    Type: AWS::ApiGateway::UsagePlanKey
+    Properties:
+      KeyId: !Ref AarohApiKey
+      KeyType: API_KEY
+      UsagePlanId: !Ref AarohUsagePlan
+
+Outputs:
+  ApiBaseUrl:
+    Description: Set as AAROH_AWS_API_BASE on doctor_iot_bridge.py
+    Value: !Sub "https://${AarohRestApi}.execute-api.${AWS::Region}.amazonaws.com/Prod"
+  ApiKeyId:
+    Description: Retrieve value via aws apigateway get-api-key --include-value
+    Value: !Ref AarohApiKey
+  AlertTopicArn:
+    Value: !Ref AarohAlertTopic
+  GatewayPolicyName:
+    Value: !Ref AarohGatewayThingPolicy
+  ConsultationsTableName:
+    Value: !Ref AarohConsultationsTable
+  AlertsTableName:
+    Value: !Ref AarohAlertsTable

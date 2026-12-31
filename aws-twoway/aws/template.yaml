@@ -1,0 +1,242 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  AAROH Two-Way Relay <-> Doctor AWS Backend
+  (AWS IoT Core mTLS MQTT + Lambda + DynamoDB + Alerts SNS + REST API Gateway)
+  NOTE: ANM stays 100% offline over LoRa — zero AWS integration on ANM device.
+
+Parameters:
+  AlertEmail:
+    Type: String
+    Default: ""
+    Description: Optional email address to receive emergency SNS alerts (leave empty to skip)
+  AlertOnPriority:
+    Type: String
+    AllowedValues: ["true", "false"]
+    Default: "false"
+    Description: Also fire SNS/DB alerts on priority cases (true) or emergency only (false)
+  AllowedOrigin:
+    Type: String
+    Default: ""
+    Description: Optional CORS origin for Doctor browser access (leave empty for bridge-only)
+
+Conditions:
+  HasAlertEmail: !Not [!Equals [!Ref AlertEmail, ""]]
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Timeout: 15
+    MemorySize: 256
+    Environment:
+      Variables:
+        AAROH_TABLE_NAME: !Ref AarohConsultationsTable
+        AAROH_ALERTS_TABLE_NAME: !Ref AarohAlertsTable
+        AAROH_ALERT_TOPIC_ARN: !Ref AarohAlertTopic
+        ALERT_ON_PRIORITY: !Ref AlertOnPriority
+        IOT_TOPIC_PREFIX: aaroh/v1
+        ALLOWED_ORIGIN: !Ref AllowedOrigin
+
+Resources:
+  # ------------------------------------------------------------------
+  # DynamoDB Tables (Encrypted at Rest, On-Demand, PITR Enabled)
+  # ------------------------------------------------------------------
+  AarohConsultationsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: aaroh_consultations
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: consultationId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: consultationId
+          KeyType: HASH
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+
+  AarohAlertsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: aaroh_alerts
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: alertId
+          AttributeType: S
+        - AttributeName: createdAt
+          AttributeType: S
+      KeySchema:
+        - AttributeName: alertId
+          KeyType: HASH
+        - AttributeName: createdAt
+          KeyType: RANGE
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
+      SSESpecification:
+        SSEEnabled: true
+
+  # ------------------------------------------------------------------
+  # Amazon SNS Topic for Emergency Alerts
+  # ------------------------------------------------------------------
+  AarohAlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: aaroh-emergency-alerts
+
+  AarohAlertEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasAlertEmail
+    Properties:
+      TopicArn: !Ref AarohAlertTopic
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+
+  # ------------------------------------------------------------------
+  # Least-Privilege AWS IoT Core Policy (Scoped to ThingName!)
+  # ------------------------------------------------------------------
+  AarohGatewayThingPolicy:
+    Type: AWS::IoT::Policy
+    Properties:
+      PolicyName: AarohGatewayTwoWayPolicy
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: iot:Connect
+            Resource: !Sub "arn:aws:iot:${AWS::Region}:${AWS::AccountId}:client/${!iot:Connection.Thing.ThingName}"
+          - Effect: Allow
+            Action: iot:Publish
+            Resource: !Sub "arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topic/aaroh/v1/gateways/${!iot:Connection.Thing.ThingName}/uplink"
+          - Effect: Allow
+            Action: iot:Subscribe
+            Resource:
+              - !Sub "arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topicfilter/aaroh/v1/gateways/${!iot:Connection.Thing.ThingName}/downlink"
+              - !Sub "arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topicfilter/aaroh/v1/gateways/${!iot:Connection.Thing.ThingName}/ack"
+          - Effect: Allow
+            Action: iot:Receive
+            Resource:
+              - !Sub "arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topic/aaroh/v1/gateways/${!iot:Connection.Thing.ThingName}/downlink"
+              - !Sub "arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topic/aaroh/v1/gateways/${!iot:Connection.Thing.ThingName}/ack"
+
+  # ------------------------------------------------------------------
+  # Lambda 1: Uplink Ingestion (IoT Rule -> DynamoDB + Alerts + ACK)
+  # ------------------------------------------------------------------
+  AarohUplinkIngestFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: lambdas/
+      Handler: uplink_ingest.handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref AarohConsultationsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref AarohAlertsTable
+        - SNSPublishMessagePolicy:
+            TopicName: !GetAtt AarohAlertTopic.TopicName
+        - Statement:
+            - Effect: Allow
+              Action: iot:Publish
+              Resource:
+                - !Sub "arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topic/aaroh/v1/gateways/*/ack"
+                - !Sub "arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topic/aaroh/v1/doctors/inbox"
+
+  AarohUplinkIoTRule:
+    Type: AWS::IoT::TopicRule
+    Properties:
+      RuleName: aaroh_gateway_uplink_rule
+      TopicRulePayload:
+        AwsIotSqlVersion: "2016-03-23"
+        Sql: "SELECT *, topic(4) AS gatewayId FROM 'aaroh/v1/gateways/+/uplink'"
+        RuleDisabled: false
+        Actions:
+          - Lambda:
+              FunctionArn: !GetAtt AarohUplinkIngestFunction.Arn
+
+  AllowIoTRuleInvokeUplink:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref AarohUplinkIngestFunction
+      Action: lambda:InvokeFunction
+      Principal: iot.amazonaws.com
+      SourceArn: !GetAtt AarohUplinkIoTRule.Arn
+
+  # ------------------------------------------------------------------
+  # Lambda 2: Doctor Two-Way API & Downlink Dispatcher (QoS 1 MQTT)
+  # ------------------------------------------------------------------
+  AarohDownlinkApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: lambdas/
+      Handler: downlink_dispatch.handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref AarohConsultationsTable
+        - DynamoDBReadPolicy:
+            TableName: !Ref AarohAlertsTable
+        - Statement:
+            - Effect: Allow
+              Action: iot:Publish
+              Resource:
+                - !Sub "arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topic/aaroh/v1/gateways/*/downlink"
+      Events:
+        ListConsultations:
+          Type: Api
+          Properties:
+            Path: /consultations
+            Method: get
+            Auth:
+              ApiKeyRequired: true
+        GetConsultation:
+          Type: Api
+          Properties:
+            Path: /consultations/{id}
+            Method: get
+            Auth:
+              ApiKeyRequired: true
+        ListAlerts:
+          Type: Api
+          Properties:
+            Path: /alerts
+            Method: get
+            Auth:
+              ApiKeyRequired: true
+        PendingDownlinks:
+          Type: Api
+          Properties:
+            Path: /gateways/{gatewayId}/pending
+            Method: get
+            Auth:
+              ApiKeyRequired: true
+        PostResponse:
+          Type: Api
+          Properties:
+            Path: /consultations/{id}/response
+            Method: post
+            Auth:
+              ApiKeyRequired: true
+        PostStatus:
+          Type: Api
+          Properties:
+            Path: /consultations/{id}/status
+            Method: post
+            Auth:
+              ApiKeyRequired: true
+
+Outputs:
+  ApiBaseUrl:
+    Description: Set as AAROH_AWS_API_BASE on the Doctor bridge
+    Value: !Sub "https://${ServerlessRestApi}.execute-api.${AWS::Region}.amazonaws.com/Prod"
+  AlertTopicArn:
+    Description: Amazon SNS topic receiving emergency consultation alerts
+    Value: !Ref AarohAlertTopic
+  ConsultationsTableName:
+    Value: !Ref AarohConsultationsTable
+  AlertsTableName:
+    Value: !Ref AarohAlertsTable
+  GatewayPolicyName:
+    Value: !Ref AarohGatewayThingPolicy
+  IoTTopicPrefix:
+    Value: aaroh/v1
